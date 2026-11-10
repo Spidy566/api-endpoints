@@ -4,6 +4,7 @@ Commit History
 ---------------------------------------------------------------------------
 Description                              | Date       | Developer
 ---------------------------------------------------------------------------
+Handle raw string (XML/text) payloads    | 10-11-2026 | vishal
 Generic Request Forwarding Logic         | 29-04-2026 | vishal
 ---------------------------------------------------------------------------
 """
@@ -28,23 +29,35 @@ def forward_generic_request(req: GenericProxyRequest) -> dict:
             raise HTTPException(status_code=400, detail="Token required for bearer auth.")
         headers["Authorization"] = f"Bearer {req.auth.token}"
 
-    # Default JSON headers
-    if req.payload and "Content-Type" not in headers:
-        headers["Content-Type"] = "application/json"
+    # Determine dynamic payload arguments and default headers
+    payload_kwargs = {}
+    if req.payload is not None:
+        if isinstance(req.payload, str):
+            # For raw strings (XML, plain text, HTML), pass as 'data'
+            payload_kwargs["data"] = req.payload
+            if "Content-Type" not in headers:
+                headers["Content-Type"] = "text/plain"
+        else:
+            # For dictionaries (JSON), pass as 'json'
+            payload_kwargs["json"] = req.payload
+            if "Content-Type" not in headers:
+                headers["Content-Type"] = "application/json"
+
     if "Accept" not in headers:
         headers["Accept"] = "application/json"
 
     try:
         logger.info(f"Generic Proxy forwarding {req.http_method.upper()} to {req.target_url}")
 
+        # Unpack payload_kwargs dynamically (will contain either 'data' or 'json')
         response = requests.request(
             method=req.http_method.upper(),
             url=req.target_url,
             headers=headers,
             params=req.query_params,
-            json=req.payload,
             auth=auth_tuple,
-            timeout=60
+            timeout=120,
+            **payload_kwargs
         )
 
         try:
