@@ -4,6 +4,7 @@ Commit History
 ---------------------------------------------------------------------------
 Description                              | Date       | Developer
 ---------------------------------------------------------------------------
+Added /sftp_list endpoint                | 10-11-2026 | vishal
 Separated download and delete endpoints  | 18-03-2026 | vishal
 Added /sftp_upload and /sftp_download    | 17-02-2026 | vishal
 ---------------------------------------------------------------------------
@@ -39,3 +40,12 @@ async def sftp_download(payload: schemas.SftpDownloadRequest):
 )
 async def sftp_delete(payload: schemas.SftpDeleteRequest):
     return services.delete_file_from_sftp(payload)
+
+@router.post(
+    "/sftp_list",
+    summary="SFTP List Files",
+    description="Lists all files and subdirectories in the specified remote directory without downloading content.",
+    response_model=schemas.SftpListResponse
+)
+async def sftp_list(payload: schemas.SftpListRequest):
+    return services.list_files_from_sftp(payload)

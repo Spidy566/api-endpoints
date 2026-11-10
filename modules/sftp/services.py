@@ -4,6 +4,7 @@ Commit History
 ---------------------------------------------------------------------------
 Description                              | Date       | Developer
 ---------------------------------------------------------------------------
+Implemented SFTP directory listing logic | 10-11-2026 | vishal
 Refactored to separate delete / download | 18-03-2026 | vishal
 Added list-based targeted deletion logic | 27-02-2026 | vishal
 Implemented Paramiko SFTP client logic   | 17-02-2026 | vishal
@@ -184,6 +185,61 @@ def delete_file_from_sftp(payload: schemas.SftpDeleteRequest) -> Dict[str, Any]:
     except Exception as e:
         logger.error(f"SFTP Delete Failure: {e}")
         raise HTTPException(status_code=500, detail=f"SFTP Delete Error: {str(e)}")
+    finally:
+        if sftp: sftp.close()
+        if ssh: ssh.close()
+
+def list_files_from_sftp(payload: schemas.SftpListRequest) -> Dict[str, Any]:
+    ssh = paramiko.SSHClient()
+    ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    sftp = None
+
+    try:
+        try:
+            ssh.connect(
+                hostname=payload.host,
+                port=payload.port,
+                username=payload.username,
+                password=payload.password,
+                timeout=60
+            )
+            sftp = ssh.open_sftp()
+        except paramiko.AuthenticationException:
+            raise HTTPException(status_code=401, detail="SFTP Authentication Failed.")
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"SFTP Connection Error: {str(e)}")
+
+        remote_dir = payload.remote_dir.rstrip("/")
+        if not remote_dir:
+            remote_dir = "."
+
+        try:
+            entries = sftp.listdir_attr(remote_dir)
+        except IOError:
+            raise HTTPException(status_code=404, detail=f"Remote directory not found: {payload.remote_dir}")
+
+        items = []
+        for ent in entries:
+            is_directory = stat.S_ISDIR(ent.st_mode) if ent.st_mode is not None else False
+            items.append({
+                "filename": ent.filename,
+                "is_dir": is_directory,
+                "size_bytes": ent.st_size if not is_directory else None,
+                "modified_time": ent.st_mtime,
+            })
+
+        return {
+            "status": "success",
+            "remote_dir": remote_dir,
+            "total_count": len(items),
+            "items": items
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"SFTP List Failure: {e}")
+        raise HTTPException(status_code=500, detail=f"SFTP List Error: {str(e)}")
     finally:
         if sftp: sftp.close()
         if ssh: ssh.close()

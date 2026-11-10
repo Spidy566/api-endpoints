@@ -4,6 +4,7 @@ Commit History
 ---------------------------------------------------------------------------
 Description                              | Date       | Developer
 ---------------------------------------------------------------------------
+Added SFTP directory listing models      | 10-11-2026 | vishal
 Added separate delete models             | 18-03-2026 | vishal
 Models for SFTP auth and file transfers  | 17-02-2026 | vishal
 ---------------------------------------------------------------------------
@@ -56,3 +57,22 @@ class SftpDeleteRequest(BaseModel):
 class SftpDeleteResponse(BaseModel):
     status: str = Field(..., description="The status of the delete operation (e.g., success, error).")
     message: str = Field(..., description="A human-readable message describing the result.")
+
+class SftpListRequest(BaseModel):
+    host: str = Field(..., description="SFTP server hostname or IP.")
+    port: int = Field(..., description="SFTP port.")
+    username: str = Field(..., description="SFTP username.")
+    password: str = Field(..., description="SFTP password.")
+    remote_dir: str = Field(..., description="The remote directory path to list files from.")
+
+class SftpListItem(BaseModel):
+    filename: str = Field(..., description="The name of the file or folder.")
+    is_dir: bool = Field(..., description="True if the item is a directory, False if it is a file.")
+    size_bytes: Optional[int] = Field(None, description="Size of the file in bytes (None for directories).")
+    modified_time: Optional[int] = Field(None, description="Last modification timestamp (epoch).")
+
+class SftpListResponse(BaseModel):
+    status: str = Field(..., description="The status of the listing operation.")
+    remote_dir: str = Field(..., description="The remote directory path that was listed.")
+    total_count: int = Field(..., description="Total count of files and directories found.")
+    items: List[SftpListItem] = Field(..., description="List of files and directories in the target path.")
