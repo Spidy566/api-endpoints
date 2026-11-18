@@ -4,6 +4,7 @@ Commit History
 ---------------------------------------------------------------------------
 Description                              | Date       | Developer
 ---------------------------------------------------------------------------
+Added xml, json, edi formats in merge_pdf| 20-08-2026 | vishal
 Thread pool offloading for Playwright    | 27-07-2026 | vishal
 Updated merge_pdf route formats          | 08-07-2026 | vishal
 Added /generate-report                   | 03-12-2025 | vishal
@@ -112,7 +113,7 @@ async def generate_report(
 @router.post(
     "/merge_pdf",
     summary="Merge Files to PDF",
-    description="Accepts a list of Base64 files (PDF, WEBP, DOCX, XLSX, JPEG, PNG, JPG, TXT, CSV, DOC, XLS, EML, MSG, HTML), merges them into a single PDF, and returns the result as Base64.",
+    description="Accepts a list of Base64 files, merges them into a single PDF, and returns the result as Base64.",
     response_model=schemas.DocMergeResponse,
 )
 async def merge_base64_json(files: list[schemas.DocMergeItem] = Body(..., title="", description="List of files to merge.")):

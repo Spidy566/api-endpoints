@@ -4,6 +4,7 @@ Commit History
 ---------------------------------------------------------------------------
 Description                              | Date       | Developer
 ---------------------------------------------------------------------------
+Added xml, json, edifact to pdf merging  | 20-08-2026 | vishal
 Added Playwright HTML-to-PDF conversion  | 27-07-2026 | vishal
 Image placeholder exception handling     | 15-07-2026 | vishal
 Expanded merging support for 12 formats  | 07-07-2026 | vishal
@@ -495,7 +496,12 @@ def convert_single_file_to_pdf(file_bytes: bytes, filename: str, mimetype: str) 
         "text/csv": "csv",
         "text/html": "html",
         "message/rfc822": "eml",
-        "application/vnd.ms-outlook": "msg"
+        "application/vnd.ms-outlook": "msg",
+        "application/json": "json",
+        "application/xml": "xml",
+        "text/xml": "xml",
+        "application/edifact": "edifact",
+        "application/edi-x12": "edi",
     }
 
     ext = ""
@@ -524,6 +530,9 @@ def convert_single_file_to_pdf(file_bytes: bytes, filename: str, mimetype: str) 
 
     elif ext in ["docx", "doc", "xlsx", "xls", "txt", "csv"]:
         return convert_office_to_pdf_unoconv(file_bytes, ext)
+
+    elif ext in ["json", "xml", "edi", "edifact"]:
+        return convert_office_to_pdf_unoconv(file_bytes, "txt")
 
     elif ext == "html":
         return convert_html_to_pdf_playwright(file_bytes)
