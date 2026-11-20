@@ -4,6 +4,7 @@ Commit History
 ---------------------------------------------------------------------------
 Description                              | Date       | Developer
 ---------------------------------------------------------------------------
+Support txt, json, xml in ai endpoints   | 04-08-2026 | vishal
 Added inline Office-to-PDF conversion    | 07-07-2026 | vishal
 Added Google GenAI SDK extraction logic  | 11-05-2026 | vishal
 Increased the openai api timeout         | 26-02-2026 | vishal
@@ -89,10 +90,11 @@ def process_with_openai(api_key: str, model: str, prompt_header: str, prompt_det
                 "role": "user",
                 "content": content
             }],
-            "max_tokens": int(api_token),
-            "temperature": temperature,
-            "top_p": top_p
+            "max_completion_tokens": int(api_token),
         }
+        if model.startswith(("gpt-4", "gpt-3.5")):
+            payload["temperature"] = temperature
+            payload["top_p"] = top_p
 
         logger.info(f"Sending request to OpenAI with {len(converted_images)} images")
 
@@ -189,8 +191,7 @@ def scan_vc_with_vision(api_key: str, base64_file: str, model: str) -> Dict[str,
                 prompts.VC_SCAN_SYSTEM_PROMPT,
                 {"role": "user", "content": vision_content}
             ],
-            "max_tokens": 2048,
-            "temperature": 0.1
+            "max_completion_tokens": 2048,
         }
         headers = {"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"}
 
@@ -253,8 +254,7 @@ def extract_bl_data(api_key: str, base64_file: str, model: str) -> Dict[str, Any
                 {"role": "system", "content": prompts.BL_EXTRACTION_SYSTEM},
                 {"role": "user", "content": vision_content}
             ],
-            "max_tokens": 4096,
-            "temperature": 0
+            "max_completion_tokens": 4096,
         }
 
         headers = {
@@ -296,7 +296,7 @@ def extract_bl_data(api_key: str, base64_file: str, model: str) -> Dict[str, Any
 
 def extract_document(api_key: str, base64_file: str, model: str, system_prompt_b64: str, user_prompt_b64: str) -> Dict[str, Any]:
     """
-    Generic extraction using dynamic prompts. Supports Docx, Doc, Xlsx, Xls, PDF, and Images.
+    Generic extraction using dynamic prompts.
     """
     try:
         system_prompt = utils.decode_base64_string(system_prompt_b64)
@@ -309,80 +309,122 @@ def extract_document(api_key: str, base64_file: str, model: str, system_prompt_b
         if not clean_b64:
             return {"success": False, "error": "Invalid base64 provided"}
 
-        # Format detection and pre-processing
         raw_bytes = base64.b64decode(clean_b64)
-        detected_format = utils.detect_office_format(raw_bytes)
 
-        if detected_format in ["docx", "doc", "xlsx", "xls"]:
-            logger.info(f"Detected Office Document layout: {detected_format.upper()}. Compiling to PDF first...")
+        # Compile EML / MSG (including all attachments) into a single PDF first
+        email_format = utils.detect_email_format(raw_bytes)
+        if email_format in ("eml", "msg"):
+            logger.info(f"Detected Email format: {email_format.upper()}. Compiling email and attachments to PDF...")
             try:
-                pdf_bytes = utils.convert_office_to_pdf_unoconv(raw_bytes, detected_format)
-                clean_b64 = base64.b64encode(pdf_bytes).decode('utf-8')
-            except Exception as conv_err:
-                logger.error(f"Failed Office-to-PDF pre-processing: {conv_err}")
-                return {"success": False, "error": f"Failed to pre-process {detected_format.upper()}: {str(conv_err)}"}
+                from modules.documents.services import convert_single_file_to_pdf
+                mimetype = "message/rfc822" if email_format == "eml" else "application/vnd.ms-outlook"
+                raw_bytes = convert_single_file_to_pdf(raw_bytes, f"email.{email_format}", mimetype)
+                clean_b64 = base64.b64encode(raw_bytes).decode("utf-8")
+            except Exception as email_err:
+                logger.error(f"Failed Email-to-PDF pre-processing: {email_err}")
+                return {"success": False, "error": f"Failed to pre-process {email_format.upper()}: {str(email_err)}"}
 
-        try:
-            base64_images = utils.extract_image(clean_b64)
-        except Exception as conv_err:
-            return {"success": False, "error": f"PDF Conversion failed: {str(conv_err)}"}
+        # Format detection for text layouts
+        is_text, ext_type = utils.detect_text_format(raw_bytes)
 
-        if not base64_images:
-            return {"success": False, "error": "Could not extract images from PDF"}
+        if is_text:
+            logger.info(f"Detected Text document format: {ext_type.upper()}. Processing natively...")
+            file_text = raw_bytes.decode('utf-8', errors='ignore')
 
-        vision_content: List[ChatCompletionContentPartParam] = [
-            ChatCompletionContentPartTextParam(type="text", text=user_prompt)
-        ]
-
-        for img_b64 in base64_images:
-            if not img_b64:
-                continue
-
-            if isinstance(img_b64, bytes):
-                img_b64 = img_b64.decode('utf-8')
-
-            img_b64 = img_b64.strip()
-
-            if img_b64.startswith("data:"):
-                final_url = img_b64
-            else:
-                if img_b64.startswith("iVBOR"):
-                    mime_type = "image/png"
-                elif img_b64.startswith("/9j/"):
-                    mime_type = "image/jpeg"
-                elif img_b64.startswith("R0lGOD"):
-                    mime_type = "image/gif"
-                elif img_b64.startswith("UklGR"):
-                    mime_type = "image/webp"
-                else:
-                    mime_type = "image/jpeg"
-
-                final_url = f"data:{mime_type};base64,{img_b64}"
-
-            vision_content.append(
-                ChatCompletionContentPartImageParam(
-                    type="image_url",
-                    image_url={
-                        "url": final_url,
-                        "detail": "high"
-                    }
-                )
+            # Embed text content directly to maximize performance and avoid OCR failures
+            structured_user_prompt = (
+                f"{user_prompt}\n\n"
+                f"--- ATTACHED {ext_type.upper()} DOCUMENT START ---\n"
+                f"{file_text}\n"
+                f"--- ATTACHED {ext_type.upper()} DOCUMENT END ---"
             )
 
-        client = OpenAI(api_key=api_key)
+            client = OpenAI(api_key=api_key)
+            messages: List[ChatCompletionMessageParam] = [
+                ChatCompletionSystemMessageParam(role="system", content=system_prompt),
+                ChatCompletionUserMessageParam(role="user", content=structured_user_prompt)
+            ]
 
-        messages: List[ChatCompletionMessageParam] = [
-            ChatCompletionSystemMessageParam(role="system", content=system_prompt),
-            ChatCompletionUserMessageParam(role="user", content=vision_content)
-        ]
+            response = client.chat.completions.create(
+                model=model,
+                messages=messages,
+                timeout=180
+            )
+            ai_response = response.choices[0].message.content.strip()
+        else:
+            # Keep existing Vision processing logic for PDF, Images, Word, and Excel
+            detected_format = utils.detect_office_format(raw_bytes)
 
-        response = client.chat.completions.create(
-            model=model,
-            messages=messages,
-            timeout=180
-        )
+            if detected_format in ["docx", "doc", "xlsx", "xls"]:
+                logger.info(f"Detected Office Document layout: {detected_format.upper()}. Compiling to PDF first...")
+                try:
+                    pdf_bytes = utils.convert_office_to_pdf_unoconv(raw_bytes, detected_format)
+                    clean_b64 = base64.b64encode(pdf_bytes).decode('utf-8')
+                except Exception as conv_err:
+                    logger.error(f"Failed Office-to-PDF pre-processing: {conv_err}")
+                    return {"success": False, "error": f"Failed to pre-process {detected_format.upper()}: {str(conv_err)}"}
 
-        ai_response = response.choices[0].message.content.strip()
+            try:
+                base64_images = utils.extract_image(clean_b64)
+            except Exception as conv_err:
+                return {"success": False, "error": f"PDF Conversion failed: {str(conv_err)}"}
+
+            if not base64_images:
+                return {"success": False, "error": "Could not extract images from PDF"}
+
+            vision_content: List[ChatCompletionContentPartParam] = [
+                ChatCompletionContentPartTextParam(type="text", text=user_prompt)
+            ]
+
+            for img_b64 in base64_images:
+                if not img_b64:
+                    continue
+
+                if isinstance(img_b64, bytes):
+                    img_b64 = img_b64.decode('utf-8')
+
+                img_b64 = img_b64.strip()
+
+                if img_b64.startswith("data:"):
+                    final_url = img_b64
+                else:
+                    if img_b64.startswith("iVBOR"):
+                        mime_type = "image/png"
+                    elif img_b64.startswith("/9j/"):
+                        mime_type = "image/jpeg"
+                    elif img_b64.startswith("R0lGOD"):
+                        mime_type = "image/gif"
+                    elif img_b64.startswith("UklGR"):
+                        mime_type = "image/webp"
+                    else:
+                        mime_type = "image/jpeg"
+
+                    final_url = f"data:{mime_type};base64,{img_b64}"
+
+                vision_content.append(
+                    ChatCompletionContentPartImageParam(
+                        type="image_url",
+                        image_url={
+                            "url": final_url,
+                            "detail": "high"
+                        }
+                    )
+                )
+
+            client = OpenAI(api_key=api_key)
+
+            messages: List[ChatCompletionMessageParam] = [
+                ChatCompletionSystemMessageParam(role="system", content=system_prompt),
+                ChatCompletionUserMessageParam(role="user", content=vision_content)
+            ]
+
+            response = client.chat.completions.create(
+                model=model,
+                messages=messages,
+                timeout=180
+            )
+
+            ai_response = response.choices[0].message.content.strip()
 
         try:
             extracted_data = json.loads(ai_response)
@@ -412,7 +454,7 @@ def extract_with_gemini(api_key: str, base64_file: str, model_name: str, system_
                         user_prompt_b64: str) -> Dict[str, Any]:
     """
     Extract structured JSON data from a document using the new Google GenAI SDK.
-    Supports Docx, Doc, Xlsx, Xls, PDF, and Images.
+    Supports Docx, Doc, Xlsx, Xls, PDF, Images, TXT, JSON, and XML.
     """
     try:
         system_prompt = utils.decode_base64_string(system_prompt_b64)
@@ -425,45 +467,89 @@ def extract_with_gemini(api_key: str, base64_file: str, model_name: str, system_
         if not clean_b64:
             return {"success": False, "error": "Invalid base64 provided"}
 
-        # Format detection and pre-processing
         raw_bytes = base64.b64decode(clean_b64)
-        detected_format = utils.detect_office_format(raw_bytes)
 
-        if detected_format in ["docx", "doc", "xlsx", "xls"]:
-            logger.info(f"Detected Office Document layout: {detected_format.upper()}. Compiling to PDF first...")
+        # Compile EML / MSG (including all attachments) into a single PDF first
+        email_format = utils.detect_email_format(raw_bytes)
+        if email_format in ("eml", "msg"):
+            logger.info(f"Detected Email format: {email_format.upper()}. Compiling email and attachments to PDF...")
             try:
-                raw_bytes = utils.convert_office_to_pdf_unoconv(raw_bytes, detected_format)
-                clean_b64 = base64.b64encode(raw_bytes).decode('utf-8')
-            except Exception as conv_err:
-                logger.error(f"Failed Office-to-PDF pre-processing: {conv_err}")
-                return {"success": False, "error": f"Failed to pre-process {detected_format.upper()}: {str(conv_err)}"}
+                from modules.documents.services import convert_single_file_to_pdf
+                mimetype = "message/rfc822" if email_format == "eml" else "application/vnd.ms-outlook"
+                raw_bytes = convert_single_file_to_pdf(raw_bytes, f"email.{email_format}", mimetype)
+                clean_b64 = base64.b64encode(raw_bytes).decode("utf-8")
+            except Exception as email_err:
+                logger.error(f"Failed Email-to-PDF pre-processing: {email_err}")
+                return {"success": False, "error": f"Failed to pre-process {email_format.upper()}: {str(email_err)}"}
 
-        if clean_b64.startswith("JVBERi"):
-            detected_mime_type = "application/pdf"
-        elif clean_b64.startswith("iVBOR"):
-            detected_mime_type = "image/png"
-        elif clean_b64.startswith("/9j/"):
-            detected_mime_type = "image/jpeg"
-        else:
-            detected_mime_type = "application/pdf"
+        # Format detection for text layouts
+        is_text, ext_type = utils.detect_text_format(raw_bytes)
 
         client = genai.Client(api_key=api_key)
 
-        document_part = types.Part.from_bytes(data=raw_bytes, mime_type=detected_mime_type)
+        if is_text:
+            logger.info(f"Detected Text document format: {ext_type.upper()}. Processing natively...")
+            file_text = raw_bytes.decode('utf-8', errors='ignore')
 
-        config = types.GenerateContentConfig(
-            system_instruction=system_prompt,
-            response_mime_type="application/json",
-            temperature=0.0
-        )
+            structured_user_prompt = (
+                f"{user_prompt}\n\n"
+                f"--- ATTACHED {ext_type.upper()} DOCUMENT START ---\n"
+                f"{file_text}\n"
+                f"--- ATTACHED {ext_type.upper()} DOCUMENT END ---"
+            )
 
-        logger.info(f"Sending request to Gemini ({model_name}) with {detected_mime_type}")
+            config = types.GenerateContentConfig(
+                system_instruction=system_prompt,
+                response_mime_type="application/json",
+                temperature=0.0
+            )
 
-        response = client.models.generate_content(
-            model=model_name,
-            contents=[user_prompt, document_part],
-            config=config
-        )
+            logger.info(f"Sending native text request to Gemini ({model_name})")
+
+            response = client.models.generate_content(
+                model=model_name,
+                contents=structured_user_prompt,
+                config=config
+            )
+        else:
+            # Format detection and pre-processing
+            detected_format = utils.detect_office_format(raw_bytes)
+
+            if detected_format in ["docx", "doc", "xlsx", "xls"]:
+                logger.info(f"Detected Office Document layout: {detected_format.upper()}. Compiling to PDF first...")
+                try:
+                    raw_bytes = utils.convert_office_to_pdf_unoconv(raw_bytes, detected_format)
+                    clean_b64 = base64.b64encode(raw_bytes).decode('utf-8')
+                except Exception as conv_err:
+                    logger.error(f"Failed Office-to-PDF pre-processing: {conv_err}")
+                    return {"success": False, "error": f"Failed to pre-process {detected_format.upper()}: {str(conv_err)}"}
+
+            if clean_b64.startswith("JVBERi"):
+                detected_mime_type = "application/pdf"
+            elif clean_b64.startswith("iVBOR"):
+                detected_mime_type = "image/png"
+            elif clean_b64.startswith("/9j/"):
+                detected_mime_type = "image/jpeg"
+            elif clean_b64.startswith("UklGR"):
+                detected_mime_type = "image/webp"
+            else:
+                detected_mime_type = "application/pdf"
+
+            document_part = types.Part.from_bytes(data=raw_bytes, mime_type=detected_mime_type)
+
+            config = types.GenerateContentConfig(
+                system_instruction=system_prompt,
+                response_mime_type="application/json",
+                temperature=0.0
+            )
+
+            logger.info(f"Sending request to Gemini ({model_name}) with {detected_mime_type}")
+
+            response = client.models.generate_content(
+                model=model_name,
+                contents=[user_prompt, document_part],
+                config=config
+            )
 
         ai_response = response.text.strip()
 

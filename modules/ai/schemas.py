@@ -17,7 +17,7 @@ from typing import Union, Dict, Any, List, Optional
 class AIGenericExtractRequest(BaseModel):
     p_input_content: str = Field(..., title="", description="Base64 encoded file (PDF/JPG/PNG)")
     p_api_name: str = Field(..., title="", description="Must be 'openai'", examples=["openai"])
-    p_api_model: str = Field(..., title="", description="GPT Model ID", examples=["gpt-4o"])
+    p_api_model: str = Field(..., title="", description="GPT Model ID", examples=["gpt-6-luna"])
     p_api_key: str = Field(..., title="", description="OpenAI API Key")
     p_api_token: str = Field(..., title="", description="Max tokens for response (1-128000)", examples=["4000"])
     p_template_name: str = Field(..., title="", description="Identifier for the extraction template")
@@ -46,7 +46,7 @@ class AIGenericExtractRequest(BaseModel):
     def validate_api_model(cls, v: str) -> str:
         supported_models = [
             "gpt-4o", "gpt-4o-mini", "gpt-4-turbo", "gpt-4-vision-preview",
-            "gpt-4", "gpt-4-32k", "gpt-3.5-turbo", "gpt-3.5-turbo-16k", "gpt-4.1", "gpt-4.1-mini",
+            "gpt-4", "gpt-4-32k", "gpt-3.5-turbo", "gpt-3.5-turbo-16k", "gpt-4.1", "gpt-4.1-mini", "gpt-6-luna"
         ]
         if v not in supported_models:
             raise ValueError(f"Unsupported model. Supported models: {', '.join(supported_models)}")
@@ -68,7 +68,7 @@ class AIBillOfLadingRequest(BaseModel):
     base64_file: str = Field(..., title="", description="Base64 encoded string of the file (PDF, JPG, PNG).")
     file_type: str = Field(..., title="", description="The file type extension.", examples=["pdf", "jpg", "png"])
     openai_api_key: str = Field(..., title="", description="Your OpenAI API Key.")
-    model: str = Field(default="gpt-4o", title="", description="The OpenAI model to use (e.g., gpt-4o).")
+    model: str = Field(default="gpt-6-luna", title="", description="The OpenAI model to use (e.g., gpt-6-luna).")
 
 class AIBillOfLadingResponse(BaseModel):
     success: bool = Field(..., title="", description="Indicates whether the Bill of Lading extraction was successful.")
@@ -76,9 +76,9 @@ class AIBillOfLadingResponse(BaseModel):
     error: Optional[str] = Field(default=None, title="", description="Detailed error message if the extraction failed, otherwise null.")
 
 class AIExtractDocumentRequest(BaseModel):
-    base64_file: str = Field(..., description="Base64 encoded string of the file (PDF, JPG, PNG).")
+    base64_file: str = Field(..., description="Base64 encoded string of the file (PDF, JPG, PNG, WEBP, DOCX, XLSX, DOC, XLS, TXT, JSON, XML, EDIFACT, EML, MSG).")
     openai_api_key: str = Field(..., description="Your OpenAI API Key.")
-    model: str = Field(default="gpt-4o", description="The OpenAI model to use.")
+    model: str = Field(default="gpt-6-luna", description="The OpenAI model to use.")
     system_prompt_b64: str = Field(..., description="The system instruction in base64.")
     user_prompt_b64: str = Field(..., description="The user instruction in base64.")
 
@@ -88,9 +88,9 @@ class AIExtractDocumentResponse(BaseModel):
     error: Optional[str] = Field(default=None, title="", description="Detailed error message if the extraction failed, otherwise null.")
 
 class AIGeminiExtractRequest(BaseModel):
-    base64_file: str = Field(..., description="Base64 encoded string of the file (PDF, JPG, PNG).")
+    base64_file: str = Field(..., description="Base64 encoded string of the file (PDF, JPG, PNG, WEBP, DOCX, XLSX, DOC, XLS, TXT, JSON, XML, EDIFACT, EML, MSG).")
     gemini_api_key: str = Field(..., description="Your Google Gemini API Key.")
-    model: str = Field(default="gemini-2.5-flash", description="The Gemini model to use (e.g., gemini-2.5-flash).")
+    model: str = Field(default="gemini-3.5-flash-lite", description="The Gemini model to use (e.g., gemini-3.5-flash-lite).")
     system_prompt_b64: str = Field(..., description="The system instruction defining the JSON structure, in base64.")
     user_prompt_b64: str = Field(..., description="The user instruction on what to extract, in base64.")
 
