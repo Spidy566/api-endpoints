@@ -97,7 +97,7 @@ async def openai_extract(request: schemas.AIGenericExtractRequest):
 async def scan_visiting_card(
         file: UploadFile = File(..., description="The visiting card file (JPG/PNG/PDF)."),
         api_key: Optional[str] = Form(None, description="OpenAI API Key."),
-        model: Optional[str] = Form("gpt-4o", description="Model ID (e.g., gpt-4o, gpt-4o-mini)."),
+        model: Optional[str] = Form("gpt-6-luna", description="Model ID."),
 ):
     try:
         file_bytes = await file.read()

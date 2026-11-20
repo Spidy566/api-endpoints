@@ -90,9 +90,9 @@ class AIExtractDocumentResponse(BaseModel):
 class AIGeminiExtractRequest(BaseModel):
     base64_file: str = Field(..., description="Base64 encoded string of the file (PDF, JPG, PNG, WEBP, DOCX, XLSX, DOC, XLS, TXT, JSON, XML, EDIFACT, EML, MSG).")
     gemini_api_key: str = Field(..., description="Your Google Gemini API Key.")
-    model: str = Field(default="gemini-3.5-flash-lite", description="The Gemini model to use (e.g., gemini-3.5-flash-lite).")
-    system_prompt_b64: str = Field(..., description="The system instruction defining the JSON structure, in base64.")
-    user_prompt_b64: str = Field(..., description="The user instruction on what to extract, in base64.")
+    model: str = Field(default="gemini-3.5-flash-lite", description="The Gemini model to use.")
+    system_prompt_b64: str = Field(..., description="The system instruction in base64.")
+    user_prompt_b64: str = Field(..., description="The user instruction in base64.")
 
 class AIGeminiExtractResponse(BaseModel):
     success: bool = Field(..., title="", description="Indicates whether the document extraction was successful.")
