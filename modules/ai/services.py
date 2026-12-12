@@ -4,6 +4,7 @@ Commit History
 ---------------------------------------------------------------------------
 Description                              | Date       | Developer
 ---------------------------------------------------------------------------
+Added Fresa Chat blog-grounded support   | 12-12-2026 | vishal
 Support txt, json, xml in ai endpoints   | 04-08-2026 | vishal
 Added inline Office-to-PDF conversion    | 07-07-2026 | vishal
 Added Google GenAI SDK extraction logic  | 11-05-2026 | vishal
@@ -28,6 +29,9 @@ from openai.types.chat import (
 )
 from google import genai
 from google.genai import types, errors
+import re
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlparse
 
 from typing import Dict, Any, List
 from core.config import logger
@@ -576,3 +580,235 @@ def extract_with_gemini(api_key: str, base64_file: str, model_name: str, system_
     except Exception as e:
         logger.error(f"Gemini Processing Error: {str(e)}")
         return {"success": False, "error": str(e)}
+
+
+# ---------------------------------------------------------------------------
+# Dynamic Fresa Chat (Blog / Webpage Grounded Q&A)
+# ---------------------------------------------------------------------------
+NOT_FOUND_MARKERS = ("couldn't find that", "i can only help with", "support@fresatechnologies.com")
+
+def _clean_html_text(raw: str, max_chars: int = 12000) -> str:
+    """Strip HTML tags cleanly while preserving table cells and line breaks."""
+    import html as html_lib
+
+    cleaned = re.sub(r"<(script|style|noscript)[^>]*>.*?</\1>", " ", raw, flags=re.S | re.I)
+    cleaned = re.sub(r"</(tr|p|div|li|h[1-6]|br)>", "\n", cleaned, flags=re.I)
+    cleaned = re.sub(r"<(td|th)[^>]*>", " | ", cleaned, flags=re.I)
+    cleaned = re.sub(r"<[^>]+>", " ", cleaned)
+    cleaned = html_lib.unescape(cleaned)
+    lines = [re.sub(r"\s+", " ", line).strip() for line in cleaned.splitlines()]
+    return "\n".join(line for line in lines if line)[:max_chars]
+
+
+def _fetch_url_text(url: str, timeout: int = 12) -> str:
+    """Fetch a webpage and extract clean readable text (including table rows)."""
+    from urllib.request import Request, urlopen
+
+    req = Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urlopen(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8", errors="ignore")
+    return _clean_html_text(raw)
+
+def _wp_query(base: str, q: str) -> tuple[bool, list]:
+    from urllib.parse import quote_plus
+    from urllib.request import Request, urlopen
+
+    url = f"{base}/wp-json/wp/v2/posts?search={quote_plus(q)}&per_page=8&_fields=link,title,content"
+    try:
+        req = Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        return (True, data) if isinstance(data, list) else (False, [])
+    except Exception as exc:
+        logger.warning(f"WP search failed for {q!r}: {exc}")
+        return False, []
+
+def _search_blog_articles(blog_url: str, query: str, limit: int = 3) -> list[dict[str, str]]:
+    base = blog_url.rstrip("/")
+    lines = [ln.strip() for ln in query.splitlines() if ln.strip()][:2] or [query]
+
+    candidates: list[str] = []
+    for line in lines:
+        ws = [w for w in line.split() if len(w) > 2]
+        candidates.append(line)
+        if len(ws) >= 3:
+            candidates += [" ".join(ws[:2]), " ".join(ws[-2:])]
+        if len(ws) >= 2:
+            candidates.append(max(ws, key=len))
+    candidates = list(dict.fromkeys(candidates))[:8]
+    q_words = {w.lower() for ln in lines for w in ln.split() if len(w) > 2}
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        batches = list(pool.map(lambda q: _wp_query(base, q), candidates))
+
+    wp_ok = any(ok for ok, _ in batches)
+    seen: set[str] = set()
+    scored = []
+    for rank, (_, posts) in enumerate(batches):
+        for p in posts:
+            link = p.get("link", base)
+            if link in seen:
+                continue
+            seen.add(link)
+            title = _clean_html_text((p.get("title") or {}).get("rendered", ""), 200)
+            body = _clean_html_text((p.get("content") or {}).get("rendered", ""), 8000)
+            t, b = title.lower(), body.lower()
+            score = 3 * sum(w in t for w in q_words) + sum(w in b for w in q_words)
+            scored.append((score, -rank, {"title": title, "url": link, "content": body}))
+    scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    results = [item[2] for item in scored[:limit]]
+
+    if not results and (not wp_ok or urlparse(base).path not in ("", "/")):
+        results = [{"title": base, "url": base, "content": _fetch_url_text(base)}]
+
+    logger.info(f"fresa search | queries={candidates} | hits={[r['title'] for r in results]}")
+    return results
+
+def _clean_history(history):
+    """Drop 'not found' replies (and the question that caused them), trim long texts."""
+    msgs = [
+        {"role": "model" if m.get("role") == "model" else "user", "text": (m.get("text") or "").strip()}
+        for m in (history or [])
+    ]
+    cleaned = []
+    for m in msgs:
+        if not m["text"]:
+            continue
+        if m["role"] == "model" and len(m["text"]) < 300 and any(k in m["text"].lower().replace("\u2019", "'") for k in NOT_FOUND_MARKERS):
+            if cleaned and cleaned[-1]["role"] == "user":
+                cleaned.pop()
+            continue
+        cleaned.append(m)
+    while cleaned and cleaned[0]["role"] == "model":
+        cleaned.pop(0)
+    for m in cleaned:
+        m["text"] = m["text"][: 4000 if m["role"] == "model" else 500]
+    return cleaned
+
+def _extract_search_query(
+    client,
+    model,
+    question,
+    history=None,
+    image_bytes=None,
+    image_mime_type=None,
+    search_prompt: str | None = None,
+) -> str:
+    """Return up to 2 short search queries, one per line."""
+    recent = ""
+    if len(question.split()) <= 5:
+        recent = "\n".join(f"{m['role']}: {m['text'][:200]}" for m in _clean_history(history)[-2:])
+
+    default_rewrite_prompt = (
+        "You turn a customer's message into search queries for a help-article search.\n"
+        "Fix typos. Return exactly 2 lines, no numbering, no punctuation:\n"
+        "Always write the keywords in English, translating if the message is in another language.\n"
+        "If the message only asks to translate or change language, use the topic from the recent conversation.\n"
+        "Line 1: 2-3 core noun/feature keywords (drop words like how, add, update, change, create).\n"
+        "Line 2: 2-3 keywords using the wording the documentation would most likely use (synonyms).\n"
+        "If the message is a pasted error or system message, use the key nouns from it.\n"
+        "If a screenshot is attached, use the error text or screen name visible in it.\n"
+        "If the message is a short follow-up, use the topic from the recent conversation; "
+        "otherwise ignore the conversation."
+    )
+    prompt = (
+        f"{(search_prompt or default_rewrite_prompt).strip()}\n\n"
+        f"Recent conversation:\n{recent or 'None'}\n\nLatest message: {question}"
+    )
+    parts = [types.Part.from_text(text=prompt)]
+    if image_bytes:
+        parts.append(types.Part.from_bytes(data=image_bytes, mime_type=image_mime_type or "image/png"))
+    try:
+        resp = client.models.generate_content(
+            model=model,
+            contents=[types.Content(role="user", parts=parts)],
+            config=types.GenerateContentConfig(temperature=0.0, max_output_tokens=256),
+        )
+        lines = [re.sub(r"\s+", " ", re.sub(r"[^\w\s/-]", " ", ln)).strip() for ln in (resp.text or "").splitlines()]
+        return "\n".join([ln for ln in lines if ln][:2]) or question
+    except Exception as exc:
+        logger.warning(f"query rewrite failed: {exc}")
+        return question
+
+
+def ask_fresa_support(
+    question: str,
+    api_key: str,
+    model: str,
+    blog_url: str,
+    system_prompt: str | None = None,
+    search_prompt: str | None = None,
+    history: list[dict[str, str]] | None = None,
+    image_bytes: bytes | None = None,
+    image_mime_type: str | None = None,
+) -> dict[str, Any]:
+    """Answer a question grounded to any dynamic blog_url or webpage."""
+    if not api_key or not api_key.strip():
+        raise RuntimeError("gemini_api_key is required.")
+    if not blog_url or not blog_url.strip():
+        raise RuntimeError("blog_url is required.")
+
+    clean_q = question.strip()
+    if len(clean_q) < 2 and not image_bytes:
+        return {
+            "answer": "Could you please share a bit more detail about your question?",
+            "model": model.strip(),
+            "sources": [],
+        }
+
+    client = genai.Client(api_key=api_key.strip())
+    clean_hist = _clean_history(history)
+    search_query = _extract_search_query(
+        client,
+        model.strip(),
+        clean_q,
+        history=clean_hist,
+        image_bytes=image_bytes,
+        image_mime_type=image_mime_type,
+        search_prompt=search_prompt,
+    )
+    articles = _search_blog_articles(blog_url.strip(), search_query)
+    context_blocks = "\n\n---\n\n".join(
+        f"Title: {a['title']}\nURL: {a['url']}\n{a['content']}" for a in articles
+    ) or "No matching documentation was found for this question."
+
+    sources = [a["url"] for a in articles]
+
+    default_instruction = (
+        "You are a helpful support assistant. "
+        f"Answer the user's question using ONLY the provided content from {blog_url}. "
+        "Answer naturally and directly—do not say 'Based on the provided content'. "
+        "Format step-by-step instructions clearly. "
+        "If the answer is not in the provided content, say so clearly."
+    )
+    instruction = (system_prompt or default_instruction).strip()
+
+    contents: list[types.Content] = []
+    for msg in clean_hist[-6:]:
+        role = "model" if msg.get("role") == "model" else "user"
+        text = (msg.get("text") or "").strip()
+        if text:
+            contents.append(types.Content(role=role, parts=[types.Part.from_text(text=text)]))
+
+    user_prompt = (
+        f"User Request: {question}\n\n"
+        "Retrieved Documentation (answer or give step-by-step instructions for the user's request above using these articles; "
+        f"if the user only typed a feature/topic name, explain how it works or how to do it):\n{context_blocks}"
+    )
+    user_parts: list[types.Part] = [types.Part.from_text(text=user_prompt)]
+    if image_bytes:
+        user_parts.append(types.Part.from_bytes(data=image_bytes, mime_type=image_mime_type or "image/png"))
+
+    contents.append(types.Content(role="user", parts=user_parts))
+
+    response = client.models.generate_content(
+        model=model.strip(),
+        contents=contents,
+        config=types.GenerateContentConfig(
+            system_instruction=instruction,
+            temperature=0.2,
+        ),
+    )
+
+    answer = response.text or "Sorry, I could not generate a response."
+    return {"answer": answer, "model": model.strip(), "sources": sources}

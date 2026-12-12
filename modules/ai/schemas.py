@@ -4,6 +4,7 @@ Commit History
 ---------------------------------------------------------------------------
 Description                              | Date       | Developer
 ---------------------------------------------------------------------------
+Added fresa chat schema models           | 12-12-2026 | vishal
 Added Gemini extraction models           | 11-05-2026 | vishal
 Models for Bill of Lading & Doc extract  | 07-01-2026 | vishal
 Models for Visiting Card response        | 02-10-2025 | dhremagi
@@ -98,3 +99,41 @@ class AIGeminiExtractResponse(BaseModel):
     success: bool = Field(..., title="", description="Indicates whether the document extraction was successful.")
     extracted_data: Dict[str, Any] = Field(default_factory=dict, description="The structured JSON extracted based on your prompts.")
     error: Optional[str] = Field(default=None, title="", description="Detailed error message if the extraction failed, otherwise null.")
+
+class SupportChatMessage(BaseModel):
+    role: str = Field(..., pattern="^(user|model)$")
+    text: str = Field(..., min_length=1, max_length=12000)
+
+
+class FresaChatRequest(BaseModel):
+    gemini_api_key: str = Field(..., min_length=1, description="Google Gemini API Key.")
+    model: str = Field(default="gemini-3.5-flash-lite", description="Gemini model ID.")
+    blog_url: str = Field(..., min_length=1, description="Website/blog URL to fetch data from.")
+    system_prompt_b64: Optional[str] = Field(default=None, description="Optional custom system prompt in base64.")
+    user_prompt_b64: Optional[str] = Field(default=None, description="Optional custom keyword extraction prompt in base64.")
+    question: str = Field(..., min_length=1, max_length=2000)
+    history: List[SupportChatMessage] = Field(default_factory=list, max_length=10)
+    image_base64: Optional[str] = None
+    image_mime_type: Optional[str] = None
+
+    @field_validator("gemini_api_key", "question", "model")
+    @classmethod
+    def check_non_empty(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Field cannot be empty.")
+        return cleaned
+
+    @field_validator("blog_url")
+    @classmethod
+    def check_blog_url(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned.startswith(("http://", "https://")):
+            raise ValueError("blog_url must start with http:// or https://")
+        return cleaned
+
+
+class FresaChatResponse(BaseModel):
+    answer: str
+    model: str
+    sources: List[str] = Field(default_factory=list)

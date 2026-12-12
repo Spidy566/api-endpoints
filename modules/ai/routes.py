@@ -4,6 +4,7 @@ Commit History
 ---------------------------------------------------------------------------
 Description                              | Date       | Developer
 ---------------------------------------------------------------------------
+Added /fresa_chat                        | 12-12-2026 | vishal
 Added /gemini_extract endpoint           | 11-05-2026 | vishal
 Added /extract_document                  | 03-02-2026 | vishal
 Added /extract_bl                        | 07-01-2026 | vishal
@@ -256,3 +257,66 @@ async def gemini_extract(request: schemas.AIGeminiExtractRequest):
     except Exception as route_err:
         logger.error(f"Gemini Route Error: {route_err}")
         raise HTTPException(status_code=500, detail=f"Server Error: {str(route_err)}")
+
+
+@router.post(
+    "/fresa_chat",
+    summary="Fresa Chatbot",
+    description="Dynamic blog-grounded Fresa Chat support Q&A with custom API key, model, blog URL, prompt, history, and screenshot.",
+    response_model=schemas.FresaChatResponse,
+)
+def fresa_chat(request: schemas.FresaChatRequest):
+    """Handle a dynamic Fresa Gold support question."""
+    image_bytes: bytes | None = None
+    if request.image_base64:
+        allowed_types = {"image/png", "image/jpeg", "image/webp"}
+        if request.image_mime_type not in allowed_types:
+            raise HTTPException(
+                status_code=400,
+                detail="Unsupported image format. Use PNG, JPG, or WEBP.",
+            )
+        image_b64 = utils.extract_base64_content(request.image_base64)
+        if not image_b64:
+            raise HTTPException(status_code=400, detail="Invalid image data.")
+        image_bytes = base64.b64decode(image_b64)
+        if len(image_bytes) > 5 * 1024 * 1024:
+            raise HTTPException(status_code=400, detail="Image must be under 5 MB.")
+
+    decoded_prompt: str | None = None
+    if request.system_prompt_b64 and request.system_prompt_b64.strip():
+        decoded_prompt = utils.decode_base64_string(request.system_prompt_b64.strip())
+        if not decoded_prompt:
+            raise HTTPException(status_code=400, detail="Invalid base64 system_prompt_b64.")
+
+    decoded_user_prompt: str | None = None
+    if request.user_prompt_b64 and request.user_prompt_b64.strip():
+        decoded_user_prompt = utils.decode_base64_string(request.user_prompt_b64.strip())
+        if not decoded_user_prompt:
+            raise HTTPException(status_code=400, detail="Invalid base64 user_prompt_b64.")
+
+    try:
+        history_dicts = [msg.model_dump() for msg in request.history]
+        result = services.ask_fresa_support(
+            request.question,
+            api_key=request.gemini_api_key,
+            model=request.model,
+            blog_url=request.blog_url,
+            system_prompt=decoded_prompt,
+            search_prompt=decoded_user_prompt,
+            history=history_dicts,
+            image_bytes=image_bytes,
+            image_mime_type=request.image_mime_type,
+        )
+        return schemas.FresaChatResponse(**result)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        msg = str(exc)
+        logger.error(f"Fresa Chat Error: {msg}")
+        if "API_KEY_INVALID" in msg or "API key not valid" in msg:
+            raise HTTPException(status_code=401, detail="Invalid Gemini API key.") from exc
+        if "429" in msg or "RESOURCE_EXHAUSTED" in msg:
+            raise HTTPException(status_code=429, detail="Gemini API quota exceeded. Please try again later.") from exc
+        if "urlopen error" in msg or "timed out" in msg.lower():
+            raise HTTPException(status_code=502, detail="Could not reach the provided blog_url.") from exc
+        raise HTTPException(status_code=502, detail="Support service temporarily unavailable.") from exc
